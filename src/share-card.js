@@ -261,7 +261,14 @@ export function previewCard(svgString) {
     position:fixed;top:0;left:0;right:0;bottom:0;
     background:#000000;display:flex;align-items:center;
     justify-content:center;z-index:10000;padding:20px;cursor:pointer;
+    padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));
+    box-sizing:border-box;touch-action:manipulation;
   `;
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Share card preview. Press Escape or tap to close.');
+  overlay.tabIndex = -1;
+  const returnFocus = document.activeElement;
   const url = svgObjectURL(svgString);
   const img = document.createElement('img');
   img.src = url;
@@ -271,9 +278,14 @@ export function previewCard(svgString) {
   const dismiss = () => {
     URL.revokeObjectURL(url);
     if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    if (returnFocus && returnFocus.focus) returnFocus.focus();
   };
   overlay.addEventListener('click', dismiss);
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); dismiss(); }
+  });
   document.body.appendChild(overlay);
+  overlay.focus();
 }
 
 export { slugFilename };

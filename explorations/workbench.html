@@ -2,19 +2,27 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#000000" />
+<meta name="description" content="Watch and steer a hexagonal cellular automaton. Touch, keyboard and screen-reader friendly." />
 <meta name="robots" content="noindex" />
 <title>Workbench — Hex Automaton Explorations</title>
 <link rel="stylesheet" href="./explore.css" />
+<link rel="stylesheet" href="./workbench.css" />
 </head>
-<body>
+<body class="wb">
+  <a class="skip" href="#wbMain">Skip to the field</a>
+  <div class="sr-only" id="live" role="status" aria-live="polite" aria-atomic="true"></div>
   <header class="top">
+    <h1 class="sr-only" id="pageTitle">Hex Automaton workbench</h1>
     <span class="brand">HEX AUTOMATON</span>
-    <span class="crumb">›</span>
+    <span class="crumb" aria-hidden="true">›</span>
     <span class="crumb" id="presetCrumb">Resonant Bloom</span>
-    <span class="crumb">›</span>
+    <span class="crumb" aria-hidden="true">›</span>
     <span class="here" id="modeCrumb">Watch</span>
-    <nav>
+    <button type="button" class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="siteNav">Menu</button>
+    <nav id="siteNav" aria-label="Site">
       <a href="../index.html">Home</a>
       <a href="./library.html">Library</a>
       <a href="./workbench.html" aria-current="page">Workbench</a>
@@ -24,37 +32,40 @@
     </nav>
   </header>
   <div class="stage">
-    <div class="boot" id="boot">
+    <div class="boot" id="boot" aria-hidden="true">
       connecting field
       <div class="line" id="bootLine">seeding torus…</div>
     </div>
-    <nav class="rail" id="rail">
-      <button type="button" data-mode="watch" aria-current="page">Watch</button>
-      <button type="button" data-mode="steer">Steer</button>
-      <button type="button" data-mode="read">Read</button>
-      <button type="button" data-mode="leave">Leave</button>
+    <nav class="rail" id="rail" aria-label="Workbench mode">
+      <button type="button" data-mode="watch" aria-pressed="true">Watch</button>
+      <button type="button" data-mode="steer" aria-pressed="false">Steer</button>
+      <button type="button" data-mode="read" aria-pressed="false">Read</button>
+      <button type="button" data-mode="leave" aria-pressed="false">Leave</button>
     </nav>
-    <div class="wb-main" id="wbMain">
-      <div class="watch-canvas"><canvas id="cv"></canvas></div>
+    <main class="wb-main" id="wbMain" tabindex="-1">
+      <div class="watch-canvas"><canvas id="cv" tabindex="0" role="application" aria-roledescription="hex field" aria-label="Hexagonal cellular automaton field" aria-describedby="cvHelp"></canvas></div>
+      <p class="sr-only" id="cvHelp">A live hexagonal cellular automaton on a wrapping grid. Touch or pen: tap or drag on the field to seed new cells. Keyboard: arrow keys move the seed cursor, Enter drops a seed cluster, Space pauses or plays. Sliders and presets are in the Steer panel.</p>
       <div class="watch-hud" id="watchHud">
         <div class="cap" id="outcome">LIVE</div>
         <div class="gen" id="genHud">GEN 0</div>
         <div class="cap">the only way to know the next state is to run it</div>
       </div>
-      <div class="watch-actions" id="watchActions">
-        <button type="button" id="playBtn">Pause</button>
+      <div class="watch-actions" id="watchActions" role="group" aria-label="Playback and actions">
+        <button type="button" id="playBtn" class="js-play" aria-pressed="false">Pause</button>
+        <button type="button" id="stepBtn" hidden>Step</button>
         <button type="button" id="restartHud">Restart</button>
         <button type="button" id="steerBtn">Steer</button>
         <button type="button" class="primary" id="mintBtn">Mint card</button>
       </div>
-      <aside class="drawer" id="drawer">
+      <aside class="drawer" id="drawer" aria-label="Controls">
+        <button type="button" class="sheet-close" id="sheetClose">Hide panel</button>
         <div class="drawer-inner" id="drawerBody"></div>
       </aside>
-    </div>
+    </main>
   </div>
   <footer class="status">
     <span id="statusLeft">GEN 0</span>
-    <span>1–4 modes · [ ] preset · space pause · m mint</span>
+    <span class="hint">1–4 modes · [ ] preset · space pause · m mint · <button type="button" class="kbd-toggle" id="kbdToggle" aria-pressed="true">Shortcuts: on</button></span>
   </footer>
   <script type="module">
     import { Engine } from '../src/engine.js';
@@ -108,15 +119,54 @@
     const startSeed = favorite ? getFavoriteSeedFn(favorite) : getPresetSeedFn(preset);
     let engine = new Engine(gridSize, gridSize, startParams, startSeed);
     let layout = computeLayout(gridSize, gridSize, cell);
-    canvas.width = layout.canvasWidth;
-    canvas.height = layout.canvasHeight;
+    const MAX_BACKING_SCALE = 2.5;
+    let backingScale = 1;
+    let lastDpr = window.devicePixelRatio || 1;
+
+    // Fit the canvas to its box (never upscaled past 1:1, as before) and size the
+    // backing store in device pixels so it is crisp on retina phones. All drawing
+    // stays in layout units via ctx.setTransform in tick().
+    function fitCanvas() {
+      const box = canvas.parentElement;
+      const cs = getComputedStyle(box);
+      const availW = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const availH = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const fit = availW > 0 && availH > 0
+        ? Math.min(1, availW / layout.canvasWidth, availH / layout.canvasHeight)
+        : 1;
+      const cssW = Math.max(1, Math.floor(layout.canvasWidth * fit));
+      const cssH = Math.max(1, Math.floor(layout.canvasHeight * fit));
+      const dpr = window.devicePixelRatio || 1;
+      lastDpr = dpr;
+      backingScale = Math.min(MAX_BACKING_SCALE, Math.max(0.5, (cssW * dpr) / layout.canvasWidth));
+      const bw = Math.round(layout.canvasWidth * backingScale);
+      const bh = Math.round(layout.canvasHeight * backingScale);
+      if (canvas.width !== bw) canvas.width = bw;
+      if (canvas.height !== bh) canvas.height = bh;
+      canvas.style.width = cssW + 'px';
+      canvas.style.height = cssH + 'px';
+    }
+    fitCanvas();
 
     const tape = new GrowthTape({ every: 24 });
     tape.capture(engine);
     const particles = new ParticleSystem();
 
-    let running = true;
+    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    // Reduced motion: start paused on a still frame; Play / Step are always one tap away.
+    let running = !reducedMotionQuery.matches;
     let mode = 'watch';
+    let shortcutsOn = true;
+    let bootDone = false;
+    const liveEl = document.getElementById('live');
+    let announceTimer = 0;
+    function announce(message) {
+      // Clear then set on the next tick so repeated identical messages are re-read.
+      liveEl.textContent = '';
+      clearTimeout(announceTimer);
+      announceTimer = setTimeout(() => { liveEl.textContent = message; }, 60);
+    }
+    const MODE_LABEL = { watch: 'Watch', steer: 'Steer', read: 'Read', leave: 'Leave' };
     let kitName = favorite ? favorite.name : '';
     let includeState = false;
     let flowAnimT = 0;
@@ -127,6 +177,12 @@
 
     function sessionName() {
       return favorite ? favorite.name : preset.name;
+    }
+
+    function setPresetCrumb(name) {
+      document.getElementById('presetCrumb').textContent = name;
+      document.getElementById('pageTitle').textContent = 'Hex Automaton workbench: ' + name;
+      canvas.setAttribute('aria-label', 'Hexagonal cellular automaton field, preset ' + name);
     }
 
     function applyOntology() {
@@ -141,8 +197,7 @@
       const seedFn = favorite ? getFavoriteSeedFn(favorite) : getPresetSeedFn(preset);
       engine = new Engine(gridSize, gridSize, { ...engine.params }, seedFn);
       layout = computeLayout(gridSize, gridSize, cell);
-      canvas.width = layout.canvasWidth;
-      canvas.height = layout.canvasHeight;
+      fitCanvas();
       particles.clear();
       tape.reset();
       tape.capture(engine);
@@ -151,12 +206,12 @@
     function remount(params, seedFn, name) {
       engine = new Engine(gridSize, gridSize, params, seedFn);
       layout = computeLayout(gridSize, gridSize, cell);
-      canvas.width = layout.canvasWidth;
-      canvas.height = layout.canvasHeight;
+      fitCanvas();
       particles.clear();
       tape.reset();
       tape.capture(engine);
-      document.getElementById('presetCrumb').textContent = name;
+      setPresetCrumb(name);
+      announce('Loaded ' + name + '. Generation 0.');
       if (mode !== 'watch') renderDrawer();
     }
 
@@ -189,23 +244,24 @@
       const params = payload.params || getPresetParams(preset, { survivalPressure: pressure, momentumBias: bias });
       engine = new Engine(gridSize, gridSize, params, getPresetSeedFn(preset));
       layout = computeLayout(gridSize, gridSize, cell);
-      canvas.width = layout.canvasWidth;
-      canvas.height = layout.canvasHeight;
+      fitCanvas();
       particles.clear();
       tape.reset();
       tape.capture(engine);
       if (payload.title) kitName = payload.title;
       favorite = null;
-      document.getElementById('presetCrumb').textContent = sessionName();
+      setPresetCrumb(sessionName());
     }
 
     function setMode(next) {
+      const changed = mode !== next;
       mode = next;
       document.getElementById('modeCrumb').textContent = next;
       for (const b of document.querySelectorAll('#rail [data-mode]')) {
-        b.setAttribute('aria-current', b.dataset.mode === next ? 'page' : 'false');
+        b.setAttribute('aria-pressed', b.dataset.mode === next ? 'true' : 'false');
       }
       const open = next !== 'watch';
+      if (changed && bootDone) announce(MODE_LABEL[next] + ' mode' + (open ? '. Controls panel open.' : '.'));
       document.getElementById('drawer').classList.toggle('open', open);
       document.getElementById('wbMain').classList.toggle('is-panel', open);
       renderDrawer();
@@ -262,58 +318,76 @@
             <h2>${xe(PARAM_GROUPS[g] || g)}</h2>
             ${items.map(({ key, range, meta }) => `
               <div class="row-param">
-                <label>${xe(meta?.label || key)} <span class="val" data-adv="${key}">${Number(engine.params[key]).toFixed(3)}</span></label>
-                <input type="range" data-param="${key}" min="${range[0]}" max="${range[1]}" step="${range[2]}" value="${engine.params[key]}" />
-                <div class="meta">${xe(meta?.meaning || '')}</div>
+                <label for="adv-${key}">${xe(meta?.label || key)} <span class="val" data-adv="${key}">${Number(engine.params[key]).toFixed(3)}</span></label>
+                <input type="range" id="adv-${key}" data-param="${key}" aria-describedby="adv-${key}-m" min="${range[0]}" max="${range[1]}" step="${range[2]}" value="${engine.params[key]}" />
+                <div class="meta" id="adv-${key}-m">${xe(meta?.meaning || '')}</div>
               </div>`).join('')}
           </div>`).join('');
         const favOpts = FAVORITES.map((f) => `<option value="fav:${xe(f.id)}"${favorite && favorite.id === f.id ? ' selected' : ''}>${xe(f.name)}</option>`).join('');
         const presetOpts = PRESETS.map((p) => `<option value="${xe(p.id)}"${!favorite && p.id === preset.id ? ' selected' : ''}>${xe(p.name)}</option>`).join('');
         el.innerHTML = `
           <h2>Steer</h2>
-          <label>Preset</label>
+          <div class="stack">
+          <div class="preset-block">
+          <label for="presetSel">Preset</label>
           <select id="presetSel">
             <optgroup label="Favorites">${favOpts}</optgroup>
             <optgroup label="Presets">${presetOpts}</optgroup>
           </select>
-          <p class="meta" id="presetDesc">${xe(favorite ? favorite.description : preset.description)}</p>
-          <div class="row" style="margin-bottom:12px"><button type="button" id="restartBtn">Restart</button></div>
-          <label>Survival Pressure <span class="val" id="pVal">${pressure.toFixed(2)}</span></label>
-          <input type="range" id="pSl" min="0" max="1" step="0.01" value="${pressure}" />
-          <div class="meta">${xe(ONTOLOGY_AXES.survivalPressure.description)}</div>
-          <label>Momentum Bias <span class="val" id="bVal">${bias.toFixed(2)}</span></label>
-          <input type="range" id="bSl" min="0" max="1" step="0.01" value="${bias}" />
-          <div class="meta">${xe(ONTOLOGY_AXES.momentumBias.description)}</div>
+          <p class="meta" id="presetDesc" aria-live="polite">${xe(favorite ? favorite.description : preset.description)}</p>
+          <div class="row" style="margin-bottom:12px">
+            <button type="button" id="prevPreset"><span aria-hidden="true">‹ </span>Previous</button>
+            <button type="button" id="nextPreset">Next<span aria-hidden="true"> ›</span></button>
+          </div>
+          <div class="row playrow" style="margin-bottom:12px">
+            <button type="button" class="js-play" aria-pressed="${running ? 'false' : 'true'}">${running ? 'Pause' : 'Play'}</button>
+            <button type="button" class="js-step">Step</button>
+            <button type="button" id="restartBtn">Restart</button>
+          </div>
+          </div>
+          <div class="steer-block">
+          <label for="pSl">Survival Pressure <span class="val" id="pVal">${pressure.toFixed(2)}</span></label>
+          <input type="range" id="pSl" min="0" max="1" step="0.01" value="${pressure}" aria-describedby="pSl-m" />
+          <div class="meta" id="pSl-m">${xe(ONTOLOGY_AXES.survivalPressure.description)}</div>
+          <label for="bSl">Momentum Bias <span class="val" id="bVal">${bias.toFixed(2)}</span></label>
+          <input type="range" id="bSl" min="0" max="1" step="0.01" value="${bias}" aria-describedby="bSl-m" />
+          <div class="meta" id="bSl-m">${xe(ONTOLOGY_AXES.momentumBias.description)}</div>
+          </div>
+          <div class="rest-block">
           <h2 style="margin-top:16px">Layers</h2>
           <label><input type="checkbox" id="ld" ${layers.density ? 'checked' : ''}/> Density</label>
           <label><input type="checkbox" id="le" ${layers.energyGlow ? 'checked' : ''}/> Energy</label>
           <label><input type="checkbox" id="lm" ${layers.momentumArrows ? 'checked' : ''}/> Momentum</label>
           <label><input type="checkbox" id="lp" ${layers.particles ? 'checked' : ''}/> Particles</label>
-          <p class="meta">Click the field to drop a seed cluster.</p>
+          <p class="meta">Tap, drag or click the field to drop seed clusters. With the keyboard: focus the field, arrow keys move the cursor, Enter seeds.</p>
           <h2 style="margin-top:16px">Grid</h2>
-          <label>Size <span class="val" id="gVal">${gridSize}</span></label>
+          <label for="gSl">Size <span class="val" id="gVal">${gridSize}</span></label>
           <input type="range" id="gSl" min="30" max="120" step="10" value="${gridSize}" />
-          <label>Cell px <span class="val" id="cVal">${cell}</span></label>
+          <label for="cSl">Cell px <span class="val" id="cVal">${cell}</span></label>
           <input type="range" id="cSl" min="4" max="16" step="1" value="${cell}" />
           <p class="meta">Changing size reseeds the torus (cell size does not).</p>
           ${groupHtml}
           <details class="adv-kit">
             <summary>Advanced · rule kit</summary>
             <p class="meta">Exact resume. Share cards and links do not carry canvas state.</p>
-            <label>Name</label>
+            <label for="exportName">Name</label>
             <input type="text" id="exportName" value="${xe(kitName)}" placeholder="${xe(sessionName())}" />
             <label><input type="checkbox" id="exportIncludeState" ${includeState ? 'checked' : ''}/> Include canvas state (exact resume, larger file)</label>
             <div class="row" style="margin-top:8px">
               <button type="button" id="copyJson">Copy JSON</button>
               <button type="button" id="downloadJson">Download</button>
             </div>
-            <p class="meta" id="exportStatus"></p>
+            <p class="meta" id="exportStatus" role="status"></p>
             <h2 style="margin-top:14px">Import</h2>
+            <label for="importFile">Rule kit file</label>
             <input type="file" id="importFile" accept="application/json,.json" />
+            <label for="importText">Or paste rule kit JSON</label>
             <textarea id="importText" placeholder="…or paste rule kit JSON here"></textarea>
             <button type="button" id="loadKit" style="margin-top:8px">Load</button>
-            <p class="meta" id="importStatus"></p>
+            <p class="meta" id="importStatus" role="status"></p>
           </details>
+          </div>
+          </div>
         `;
         bindKitPanel(el);
         el.querySelector('#presetSel').addEventListener('change', (e) => {
@@ -321,7 +395,12 @@
           if (v.startsWith('fav:')) loadFavorite(v.slice(4));
           else loadPreset(v);
         });
-        el.querySelector('#restartBtn').addEventListener('click', rebuildGrid);
+        el.querySelector('#restartBtn').addEventListener('click', () => { rebuildGrid(); announce('Restarted. Generation 0.'); });
+        el.querySelector('#prevPreset').addEventListener('click', () => stepPreset(-1));
+        el.querySelector('#nextPreset').addEventListener('click', () => stepPreset(1));
+        for (const b of el.querySelectorAll('.js-play')) b.addEventListener('click', togglePlay);
+        for (const b of el.querySelectorAll('.js-step')) b.addEventListener('click', stepOnce);
+        syncPlayUI();
         el.querySelector('#pSl').addEventListener('input', (e) => {
           pressure = parseFloat(e.target.value);
           el.querySelector('#pVal').textContent = pressure.toFixed(2);
@@ -348,8 +427,7 @@
           cell = parseInt(e.target.value, 10);
           el.querySelector('#cVal').textContent = cell;
           layout = computeLayout(engine.width, engine.height, cell);
-          canvas.width = layout.canvasWidth;
-          canvas.height = layout.canvasHeight;
+          fitCanvas();
         });
         for (const input of el.querySelectorAll('[data-param]')) {
           input.addEventListener('input', () => {
@@ -370,15 +448,15 @@
         el.innerHTML = `
           <h2>Read</h2>
           <label>Density <span class="val" id="dv"></span></label>
-          <div class="meter"><i id="dm"></i></div>
+          <div class="meter" aria-hidden="true"><i id="dm"></i></div>
           <label>Energy <span class="val" id="ev"></span></label>
-          <div class="meter"><i id="em"></i></div>
+          <div class="meter" aria-hidden="true"><i id="em"></i></div>
           <label>Momentum <span class="val" id="mv"></span></label>
-          <div class="meter"><i id="mm"></i></div>
+          <div class="meter" aria-hidden="true"><i id="mm"></i></div>
           <label>Resonance <span class="val" id="rv"></span></label>
-          <div class="meter"><i id="rm"></i></div>
+          <div class="meter" aria-hidden="true"><i id="rm"></i></div>
           <h2 style="margin-top:16px">Flow</h2>
-          <canvas id="flowCanvas" width="276" height="130" style="width:100%;height:130px;background:#000;border:1px solid #1e1e00"></canvas>
+          <canvas id="flowCanvas" width="276" height="130" style="width:100%;height:130px;background:#000;border:1px solid #1e1e00" role="img" aria-label="Energy flow diagram: how density, energy and momentum feed each other. Numbers are in Metrics below."></canvas>
           <h2 style="margin-top:16px">Metrics</h2>
           <div id="metrics" class="meta"></div>
           <h2 style="margin-top:16px">Formula</h2>
@@ -405,7 +483,7 @@
             <button type="button" id="copyText">Copy text</button>
             <button type="button" id="copyLink">Copy link</button>
           </div>
-          <p class="meta" id="leaveStatus">Tape frames: ${tape.frames.length}.</p>
+          <p class="meta" id="leaveStatus" role="status">Tape frames: ${tape.frames.length}.</p>
         `;
         el.querySelector('#mint').addEventListener('click', mintCard);
         el.querySelector('#sharePng').addEventListener('click', sharePng);
@@ -473,8 +551,7 @@
       engine = buildEngineFromRuleKit(kit, { fallbackSeedFn: getPresetSeedFn(preset) });
       gridSize = kit.grid.width;
       layout = computeLayout(engine.width, engine.height, cell);
-      canvas.width = layout.canvasWidth;
-      canvas.height = layout.canvasHeight;
+      fitCanvas();
       particles.clear();
       if (kit.meta.presetId) {
         try { preset = getPreset(kit.meta.presetId); } catch { /* keep current preset label */ }
@@ -486,7 +563,7 @@
       if (kit.meta.favoriteId) {
         try { favorite = getFavorite(kit.meta.favoriteId); } catch { /* keep null */ }
       }
-      document.getElementById('presetCrumb').textContent = sessionName();
+      setPresetCrumb(sessionName());
       tape.reset();
       tape.capture(engine);
       return !!kit.state;
@@ -526,44 +603,160 @@
       if (b) setMode(b.dataset.mode);
     });
     document.getElementById('steerBtn').addEventListener('click', () => setMode('steer'));
-    document.getElementById('restartHud').addEventListener('click', rebuildGrid);
-    document.getElementById('playBtn').addEventListener('click', () => {
-      running = !running;
-      document.getElementById('playBtn').textContent = running ? 'Pause' : 'Play';
-    });
+    document.getElementById('restartHud').addEventListener('click', () => { rebuildGrid(); announce('Restarted. Generation 0.'); });
     document.getElementById('mintBtn').addEventListener('click', mintCard);
+    document.getElementById('sheetClose').addEventListener('click', () => { setMode('watch'); document.getElementById('steerBtn').focus(); });
 
-    canvas.addEventListener('click', (ev) => {
-      if (mode !== 'steer') { setMode('steer'); return; }
+    // ---- play / pause / step ------------------------------------------------
+    function syncPlayUI() {
+      for (const b of document.querySelectorAll('.js-play')) {
+        b.textContent = running ? 'Pause' : 'Play';
+        b.setAttribute('aria-pressed', running ? 'false' : 'true');
+        b.setAttribute('aria-label', running ? 'Pause the simulation' : 'Play the simulation');
+      }
+      for (const b of document.querySelectorAll('#stepBtn, .js-step')) b.hidden = running;
+    }
+    function setRunning(next, say = true) {
+      running = next;
+      syncPlayUI();
+      if (say) announce(running ? 'Playing.' : 'Paused at generation ' + engine.generation + '.');
+    }
+    function togglePlay() { setRunning(!running); }
+    function stepOnce() {
+      engine.step();
+      tape.maybeCapture(engine);
+      if (layers.particles) { particles.spawn(engine, layout); particles.update(); }
+      announce('Generation ' + engine.generation + '.');
+    }
+    document.getElementById('playBtn').addEventListener('click', togglePlay);
+    document.getElementById('stepBtn').addEventListener('click', stepOnce);
+    // (drawer buttons are re-created per mode; they are bound in renderDrawer)
+    reducedMotionQuery.addEventListener?.('change', (e) => { if (e.matches && running) setRunning(false); });
+
+    function stepPreset(dir) {
+      const i = PRESETS.findIndex((p) => p.id === preset.id);
+      loadPreset(PRESETS[(i + dir + PRESETS.length) % PRESETS.length].id);
+    }
+
+    // ---- steering the field: touch / pen / mouse via Pointer Events -----------
+    const marks = []; // short-lived ripples so a touch visibly "lands" even while paused
+    function toCell(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
-      const sx = canvas.width / rect.width;
-      const sy = canvas.height / rect.height;
-      const x = (ev.clientX - rect.left) * sx - layout.offsetX;
-      const y = (ev.clientY - rect.top) * sy - layout.offsetY;
+      const x = ((clientX - rect.left) / rect.width) * layout.canvasWidth - layout.offsetX;
+      const y = ((clientY - rect.top) / rect.height) * layout.canvasHeight - layout.offsetY;
       const r = Math.round(y / (1.5 * cell));
       const q0 = Math.round(x / (Math.sqrt(3) * cell) - r / 2);
+      return { q: q0, r, px: x + layout.offsetX, py: y + layout.offsetY };
+    }
+    function seedAt(q0, r, px, py) {
       seedCluster(engine, q0, r, 2, 0.9, 0.6);
+      if (px != null) marks.push({ x: px, y: py, t: performance.now() });
+    }
+    let drag = null; // { id, lastX, lastY }
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'mouse') {
+        if (ev.button !== 0) return;
+        // Desktop behaviour unchanged: first click opens Steer, later clicks seed.
+        if (mode !== 'steer') { setMode('steer'); return; }
+      }
+      ev.preventDefault();
+      try { canvas.setPointerCapture(ev.pointerId); } catch { /* synthetic or already-released pointer: keep going */ }
+      drag = { id: ev.pointerId, lastX: ev.clientX, lastY: ev.clientY };
+      const c = toCell(ev.clientX, ev.clientY);
+      seedAt(c.q, c.r, c.px, c.py);
+      if (ev.pointerType !== 'mouse') navigator.vibrate?.(8);
+    });
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      // Walk from the last point to this one so a fast swipe paints a continuous line.
+      const dx = ev.clientX - drag.lastX;
+      const dy = ev.clientY - drag.lastY;
+      const rect = canvas.getBoundingClientRect();
+      const stepCss = Math.max(4, (cell * 1.5 * rect.width) / layout.canvasWidth);
+      const n = Math.max(1, Math.floor(Math.hypot(dx, dy) / stepCss));
+      if (Math.hypot(dx, dy) < stepCss * 0.75) return;
+      for (let i = 1; i <= n; i++) {
+        const c = toCell(drag.lastX + (dx * i) / n, drag.lastY + (dy * i) / n);
+        seedAt(c.q, c.r, i === n ? c.px : null, c.py);
+      }
+      drag.lastX = ev.clientX;
+      drag.lastY = ev.clientY;
+    });
+    const endDrag = (ev) => { if (drag && ev.pointerId === drag.id) drag = null; };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('lostpointercapture', endDrag);
+    // Long-press on touch must not open the callout / context menu while steering.
+    canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+    // Keyboard steering: focus the field, arrows move a cursor, Enter seeds.
+    const kb = { q: Math.floor(gridSize / 2), r: Math.floor(gridSize / 2), active: false };
+    canvas.addEventListener('focus', () => { kb.active = true; });
+    canvas.addEventListener('blur', () => { kb.active = false; });
+    canvas.addEventListener('keydown', (ev) => {
+      const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const step = ev.shiftKey ? 5 : 1;
+      if (moves[ev.key]) {
+        ev.preventDefault();
+        kb.q = (kb.q + moves[ev.key][0] * step + engine.width) % engine.width;
+        kb.r = (kb.r + moves[ev.key][1] * step + engine.height) % engine.height;
+        announce('Column ' + (kb.q + 1) + ', row ' + (kb.r + 1) + '.');
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const [x, y] = layout.positions[kb.r * engine.width + kb.q];
+        seedAt(kb.q, kb.r, x + layout.offsetX, y + layout.offsetY);
+        announce('Seeded at column ' + (kb.q + 1) + ', row ' + (kb.r + 1) + '.');
+      }
+    });
+
+    // ---- shortcuts ---------------------------------------------------------------
+    const kbdToggle = document.getElementById('kbdToggle');
+    kbdToggle.addEventListener('click', () => {
+      shortcutsOn = !shortcutsOn;
+      kbdToggle.setAttribute('aria-pressed', String(shortcutsOn));
+      kbdToggle.textContent = 'Shortcuts: ' + (shortcutsOn ? 'on' : 'off');
+      announce('Single-key shortcuts ' + (shortcutsOn ? 'on' : 'off') + '.');
     });
 
     document.addEventListener('keydown', (ev) => {
-      if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
-      if (ev.code === 'Space') { ev.preventDefault(); document.getElementById('playBtn').click(); }
+      if (ev.defaultPrevented) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (ev.key === 'Escape') {
+        const nav = document.getElementById('siteNav');
+        if (nav.classList.contains('open')) { setNavOpen(false); document.getElementById('navToggle').focus(); return; }
+        if (!document.querySelector('[data-share-preview]') && mode !== 'watch') { setMode('watch'); }
+        return;
+      }
+      if (!shortcutsOn) return;
+      const t = ev.target;
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+      // Keys that natively activate a focused control must keep doing that.
+      const onControl = t && /^(BUTTON|A|SUMMARY)$/.test(t.tagName);
+      if (ev.code === 'Space' && !onControl) { ev.preventDefault(); togglePlay(); return; }
       if (ev.key === 'm' || ev.key === 'M') mintCard();
-      if (ev.key === '[') {
-        const i = PRESETS.findIndex((p) => p.id === preset.id);
-        loadPreset(PRESETS[(i - 1 + PRESETS.length) % PRESETS.length].id);
-      }
-      if (ev.key === ']') {
-        const i = PRESETS.findIndex((p) => p.id === preset.id);
-        loadPreset(PRESETS[(i + 1) % PRESETS.length].id);
-      }
+      if (ev.key === '[') stepPreset(-1);
+      if (ev.key === ']') stepPreset(1);
       const map = { 1: 'watch', 2: 'steer', 3: 'read', 4: 'leave', w: 'watch', s: 'steer', r: 'read', e: 'leave' };
       if (map[ev.key]) setMode(map[ev.key]);
     });
 
+    // ---- site menu (small screens) ---------------------------------------------
+    function setNavOpen(open) {
+      document.getElementById('siteNav').classList.toggle('open', open);
+      document.getElementById('navToggle').setAttribute('aria-expanded', String(open));
+    }
+    document.getElementById('navToggle').addEventListener('click', () => {
+      setNavOpen(!document.getElementById('siteNav').classList.contains('open'));
+    });
+
+    // ---- keep the canvas fitted on resize / rotation / zoom / drawer toggles ------
+    if (window.ResizeObserver) new ResizeObserver(() => fitCanvas()).observe(canvas.parentElement);
+    window.addEventListener('resize', fitCanvas);
+    window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 120));
+
     const shared = parseShareLocation();
     if (shared) applySharePayload(shared);
-    document.getElementById('presetCrumb').textContent = sessionName();
+    setPresetCrumb(sessionName());
 
     const boot = document.getElementById('boot');
     const bootLine = document.getElementById('bootLine');
@@ -580,6 +773,43 @@
 
     const startMode = ['watch', 'steer', 'read', 'leave'].includes(q.get('mode')) ? q.get('mode') : 'watch';
     setMode(startMode);
+    syncPlayUI();
+    bootDone = true;
+    if (reducedMotionQuery.matches) {
+      boot.classList.add('hide');
+      clearInterval(bootTimer);
+      announce('Paused because your device prefers reduced motion. Press Play to run, or Step to advance one generation.');
+    }
+    let lastOutcome = null;
+    let lastOutcomeAt = 0;
+
+    function drawOverlays() {
+      const now = performance.now();
+      for (let i = marks.length - 1; i >= 0; i--) if (now - marks[i].t > 450) marks.splice(i, 1);
+      ctx.save();
+      ctx.lineWidth = 2;
+      for (const m of marks) {
+        const k = (now - m.t) / 450;
+        ctx.globalAlpha = 1 - k;
+        ctx.strokeStyle = '#00e5e5';
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, cell * (1.5 + k * 3), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (kb.active && layout.positions[kb.r * engine.width + kb.q]) {
+        const [x, y] = layout.positions[kb.r * engine.width + kb.q];
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#00e5e5';
+        ctx.beginPath();
+        ctx.arc(x + layout.offsetX, y + layout.offsetY, cell * 2.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     function tick() {
       if (running) {
@@ -593,12 +823,15 @@
         }
         frame += 1;
       }
+      if ((window.devicePixelRatio || 1) !== lastDpr) fitCanvas();
+      ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
       renderFrame(ctx, engine, layout, cell, {
         density: layers.density,
         energyGlow: layers.energyGlow,
         momentumArrows: layers.momentumArrows,
         particleSystem: layers.particles ? particles : null,
       });
+      drawOverlays();
       const s = engine.lastStats;
       const res = Math.round((s.resonance || 0) * 100);
       const alive = ((s.aliveCells / engine.n) * 100).toFixed(1);
@@ -606,6 +839,12 @@
       document.getElementById('statusLeft').textContent = `GEN ${s.generation} · ${outcome} · ALIVE ${alive}% · RES ${res}%`;
       document.getElementById('genHud').textContent = `GEN ${s.generation}`;
       document.getElementById('outcome').textContent = outcome;
+      if (outcome !== lastOutcome) {
+        // Announce state changes (not every frame), at most every 4s so the reader is not flooded.
+        const nowMs = performance.now();
+        if (lastOutcome !== null && nowMs - lastOutcomeAt > 4000) { announce('Field is ' + outcome.toLowerCase() + ' at generation ' + s.generation + '.'); lastOutcomeAt = nowMs; }
+        lastOutcome = outcome;
+      }
       const now = performance.now();
       if (now - lastFpsT > 300) {
         fps = Math.round((frame * 1000) / (now - lastFpsT));
